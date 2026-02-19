@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+from collections.abc import Callable
+import socket
 import sys
 
 RIGHT = (0, 1)
@@ -42,6 +44,71 @@ def append_aux():
     stack += aux_stack
     aux_stack = list()
 
+open_sockets: dict[int, socket.socket] = {}
+next_fd = 0
+
+def syscall_socket_connect():
+    global next_fd
+    port = stack.pop()
+    host = stack.pop()
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.connect((host, port))
+        fd = next_fd
+        next_fd += 1
+        open_sockets[fd] = sock
+        stack.append(fd)
+    except OSError:
+        stack.append(-1)
+
+def syscall_socket_write():
+    fd = stack.pop()
+    chars = []
+    while stack and stack[-1] != 0:
+        chars.append(stack.pop())
+    if stack:
+        stack.pop()
+    data = bytes(chars[::-1])
+    try:
+        sent = open_sockets[fd].send(data)
+        stack.append(sent)
+    except (OSError, KeyError):
+        stack.append(-1)
+
+def syscall_socket_read():
+    size = stack.pop()
+    fd = stack.pop()
+    try:
+        data = open_sockets[fd].recv(size)
+        for b in data:
+            stack.append(b)
+        stack.append(len(data))
+    except (OSError, KeyError):
+        stack.append(-1)
+
+def syscall_socket_close():
+    fd = stack.pop()
+    try:
+        open_sockets[fd].close()
+        del open_sockets[fd]
+        stack.append(0)
+    except (OSError, KeyError):
+        stack.append(-1)
+
+syscalls: dict[str, Callable[[], None]] = {
+    "sockconn": syscall_socket_connect,
+    "sockwr": syscall_socket_write,
+    "sockrd": syscall_socket_read,
+    "sockcl": syscall_socket_close,
+}
+
+def do_syscall():
+    name = stack.pop()
+    handler = syscalls.get(name)
+    if handler is None:
+        raise Exception(f"Unknown syscall: {name}")
+    handler()
+
 actions = {
     ' ': lambda: None,
     '=': lambda: None,
@@ -74,6 +141,7 @@ actions = {
     ';': lambda: stack.append(aux_stack[-1]),
     'A': append_aux,
     'p': lambda: print(f"H: {heap}\nA: {aux_stack}\nS: {stack}\n"),
+    '!': do_syscall,
 }
 
 def set_src_mat():
@@ -131,6 +199,10 @@ def exec_src_mat():
                 continue
             if char == 'n' and escaped:
                 stack.append(ord('\n'))
+                escaped = False
+                continue
+            if char == 'r' and escaped:
+                stack.append(ord('\r'))
                 escaped = False
                 continue
             stack.append(ord(char))
